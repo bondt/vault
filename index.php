@@ -794,6 +794,9 @@ kbd{font:700 12px 'JetBrains Mono',monospace;border:1px solid var(--line);border
 @media (max-width:560px){.btn.mini.dl span{display:none}.fmeta{font-size:10px}}
 .stats{text-align:center;color:var(--mut);font-size:13px;letter-spacing:.02em;margin-top:4px}
 .stats b{color:var(--txt);font-family:'JetBrains Mono',monospace;font-weight:700}
+.credit{text-align:center;color:var(--mut);font-size:12px;margin-top:-12px}
+.credit a{color:inherit;text-decoration:underline;text-decoration-color:var(--line);text-underline-offset:3px;transition:color .2s,text-decoration-color .2s}
+.credit a:hover{color:var(--acc);text-decoration-color:currentColor}
 .foot{display:flex;gap:10px;justify-content:space-between;flex-wrap:wrap}
 
 /* action tiles */
@@ -1038,6 +1041,7 @@ kbd{font:700 12px 'JetBrains Mono',monospace;border:1px solid var(--line);border
     <form method="post" id="f-burn"><?= $csrf ?><input type="hidden" name="action" value="burn"><button class="btn bad"><?= icon('flame') ?><span>Burn this vault</span></button></form>
   </div>
   <p class="stats"><b><?= number_format($statVaults) ?></b> <?= $statVaults === 1 ? 'vault' : 'vaults' ?> hosted · <b><?= size_h($statBytes) ?></b> stored, encrypted</p>
+  <p class="credit">Open source under the <a href="https://github.com/bondt/vault/blob/main/LICENSE" rel="noopener">MIT License</a> · <a href="https://github.com/bondt/vault" rel="noopener">github.com/bondt/vault</a></p>
 </div>
 
 <?php if ($toast !== ''): ?>
