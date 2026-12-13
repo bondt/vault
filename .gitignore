@@ -1,0 +1,6 @@
+# Data written by index.php at runtime: database, server secret, log, sessions
+.ht_vault*
+# Written by index.php on first run
+.htaccess
+# Windows download markers
+*:Zone.Identifier
