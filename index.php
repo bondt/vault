@@ -65,7 +65,7 @@ if (!str_contains($htCur, '# BEGIN vault v3')) {
 $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
 if (!in_array($method, ['GET', 'HEAD', 'POST'], true)) { http_response_code(405); header('Allow: GET, POST'); exit; }
 $https = !empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off';
-header("Content-Security-Policy: default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self'; script-src 'unsafe-inline'; connect-src 'none'; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'");
+header("Content-Security-Policy: default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self'; script-src 'unsafe-inline'; connect-src 'self'; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'");
 header('X-Frame-Options: DENY');
 header('X-Content-Type-Options: nosniff');
 header('Referrer-Policy: no-referrer');
@@ -470,6 +470,23 @@ register_shutdown_function(function (): void {   // runs before PHP writes the s
 if ($timedOut && $method !== 'POST') flash('You were away for a while, so the vault was locked. Open it again with your key.');
 
 function back(): void {
+    global $db, $V, $fresh;
+    if (($_SERVER['HTTP_X_VAULT'] ?? '') === 'fetch') {   // sent by the page's script: answer with the new state, no page load
+        $f = ($_SESSION['flash'] ?? []) + ['msg' => '', 'err' => '', 'panel' => '', 'pulse' => ''];
+        unset($_SESSION['flash'], $V['draft']);   // the text is still in the editor, no draft needed
+        $act = (string)($_POST['action'] ?? '');
+        [$filesHtml, $filesLeft, $bytesLeft] = files_card($db, $V['pw']);
+        $out = [
+            'msg' => $f['msg'], 'err' => $f['err'], 'panel' => $f['panel'], 'pulse' => $f['pulse'],
+            'pw' => $V['pw'], 'saved' => exists($db, $V['pw']), 'csrf' => $_SESSION['csrf'],
+            'expired' => $fresh,   // the session ran out: this is a new, empty vault and the editor text isn't saved
+            'files' => $filesHtml, 'filesLeft' => $filesLeft, 'bytesLeft' => $bytesLeft,
+        ];
+        if (!$fresh && $f['err'] === '' && in_array($act, ['open', 'new', 'burn'], true)) $out['text'] = load($db, $V['pw']) ?? '';
+        header('Content-Type: application/json; charset=utf-8');
+        echo json_encode($out, JSON_INVALID_UTF8_SUBSTITUTE);
+        exit;
+    }
     $self = (string)strtok((string)($_SERVER['REQUEST_URI'] ?? '/'), '?');
     header('Location: ' . (str_starts_with($self, '/') && !str_starts_with($self, '//') ? $self : '/'), true, 303);
     exit;
@@ -662,18 +679,60 @@ if ($method === 'POST') {
     back();
 }
 
+/** The files card's content, with what is left of the vault's file allowance. Also sent after background actions. */
+function files_card(PDO $db, string $pw): array {
+    $vrow     = row($db, row_id($pw));
+    $files    = $vrow ? list_files($db, $pw) : [];
+    $fBytes   = array_sum(array_column($files, 'size'));
+    $fUsed    = (int)($vrow['uploads'] ?? 0);
+    $bwLock   = traffic_block($vrow);
+    $bwPeriod = $vrow && (int)$vrow['bw_until'] <= time() && (int)$vrow['bw_until'] > 0 ? 0 : (int)($vrow['up'] ?? 0) + (int)($vrow['down'] ?? 0);
+    $csrf     = '<input type="hidden" name="csrf" value="' . h($_SESSION['csrf']) . '">';
+    ob_start();
+?>
+    <div class="lbl">Files <span class="fmeta"><?= $fUsed ?> of <?= C('max_files') ?> uploads used · <?= size_h($fBytes) ?> of <?= C('max_files_mb') ?> MB</span></div>
+    <?php if ($files): ?>
+    <ul class="flist">
+      <?php foreach ($files as $fl): ?>
+      <li>
+        <?= icon('doc') ?>
+        <span class="fname" title="<?= h($fl['name']) ?>"><?= h($fl['name']) ?></span>
+        <span class="fsize"><?= size_h($fl['size']) ?></span>
+        <a class="btn mini dl" href="?dl=<?= h($fl['id']) ?>"<?= $bwLock ? ' aria-disabled="true"' : '' ?>><?= icon('down') ?><span>Download</span></a>
+        <form method="post" class="fdel"><?= $csrf ?><input type="hidden" name="action" value="delfile"><input type="hidden" name="file" value="<?= h($fl['id']) ?>"><button class="btn mini" aria-label="Delete <?= h($fl['name']) ?>" title="Delete"><?= icon('trash') ?></button></form>
+      </li>
+      <?php endforeach; ?>
+    </ul>
+    <?php endif; ?>
+    <?php if ($bwLock): ?>
+    <p class="note warn"><?= h($bwLock) ?></p>
+    <?php elseif (C('max_files') && $fUsed < C('max_files')): ?>
+    <form method="post" enctype="multipart/form-data" id="f-up">
+      <?= $csrf ?><input type="hidden" name="action" value="upload"><input type="hidden" name="text" id="carry3" disabled>
+      <input type="file" name="files[]" id="fileinput" multiple hidden>
+      <label for="fileinput" class="drop" id="drop" tabindex="0">
+        <?= icon('upload') ?>
+        <span class="drop-t"><b>Drop files here</b> or click to pick. They're encrypted with this vault's key.</span>
+      </label>
+      <p class="perr" id="uperr" role="alert"></p>
+    </form>
+    <?php else: ?>
+    <p class="note">This vault has used all <?= C('max_files') ?> uploads. Deleting files doesn't give uploads back.</p>
+    <?php endif; ?>
+    <?php if (C('traffic_max_mb') && $vrow): ?>
+    <p class="traffic">File traffic: ↑ <?= size_h((int)$vrow['up_all']) ?> · ↓ <?= size_h((int)$vrow['down_all']) ?> in total. <?= size_h($bwPeriod) ?> of <?= C('traffic_max_mb') ?> MB used before a <?= C('traffic_lock_hours') ?>-hour pause.</p>
+    <?php endif; ?>
+<?php
+    return [ob_get_clean(), max(0, C('max_files') - $fUsed), max(0, C('max_files_mb') * 1048576 - $fBytes)];
+}
+
 $f = ($_SESSION['flash'] ?? []) + ['msg' => '', 'err' => '', 'panel' => '', 'pulse' => ''];
 unset($_SESSION['flash']);
 $unsaved  = isset($V['draft']);
 $text     = $V['draft'] ?? (load($db, $V['pw']) ?? '');
 unset($V['draft']);
 $saved    = exists($db, $V['pw']);
-$vrow     = row($db, row_id($V['pw']));
-$files    = $vrow ? list_files($db, $V['pw']) : [];
-$fBytes   = array_sum(array_column($files, 'size'));
-$fUsed    = (int)($vrow['uploads'] ?? 0);
-$bwLock   = traffic_block($vrow);
-$bwPeriod = $vrow && (int)$vrow['bw_until'] <= time() && (int)$vrow['bw_until'] > 0 ? 0 : (int)($vrow['up'] ?? 0) + (int)($vrow['down'] ?? 0);
+[$filesHtml, $filesLeft, $bytesLeft] = files_card($db, $V['pw']);
 // Stats: vaults stored and their text size (AES-GCM keeps the length, so decoded ciphertext = text bytes)
 [$statVaults, $statBytes] = array_map('intval', $db->query("SELECT COUNT(*), COALESCE(SUM(LENGTH(data) / 4 * 3 - CASE WHEN data LIKE '%==' THEN 2 WHEN data LIKE '%=' THEN 1 ELSE 0 END), 0) FROM vault")->fetch(PDO::FETCH_NUM));
 $statVaults += C('stats_vault_offset');
@@ -745,7 +804,7 @@ input:focus-visible,textarea:focus-visible{outline:none}
 
 /* your key */
 .pwrow{display:flex;gap:10px;align-items:stretch;flex-wrap:wrap}
-.pw{scrollbar-width:none;font-variant-ligatures:none;flex:1 1 220px;min-width:0;font:700 clamp(20px,4vw,30px) 'JetBrains Mono',monospace;background:#000;border:2px solid var(--acc);border-radius:14px;padding:16px 20px;letter-spacing:.08em;line-height:1.3;overflow-wrap:anywhere;word-break:break-all;user-select:none;cursor:copy;transition:box-shadow .25s}
+.pw{scrollbar-width:none;font-variant-ligatures:none;flex:1 1 220px;min-width:0;font:700 clamp(20px,4vw,30px) 'JetBrains Mono',monospace;background:#000;border:2px solid var(--acc);border-radius:14px;padding:16px 20px;letter-spacing:.08em;line-height:1.3;overflow-wrap:anywhere;user-select:none;cursor:copy;transition:box-shadow .25s}
 .pw::-webkit-scrollbar{display:none}
 .pw:hover{box-shadow:0 0 0 4px #c6ff3d26}
 .pw.hid{color:var(--acc);letter-spacing:.3em;white-space:nowrap;overflow:hidden;word-break:normal}   /* dots stay on one line; a shown key wraps */
@@ -854,6 +913,7 @@ kbd{font:700 12px 'JetBrains Mono',monospace;border:1px solid var(--line);border
 .toast.show{transform:translate(-50%,0)}
 .toast.ok{background:var(--acc)}
 .toast.er{background:var(--bad)}
+.toast.ok .cross,.toast.er .tick{display:none}
 .toast .ico{width:22px;height:22px;stroke-width:3.2}
 .toast .draw{stroke-dasharray:28;stroke-dashoffset:28;transition:stroke-dashoffset .5s .4s var(--ease)}
 .toast.show .draw{stroke-dashoffset:0}
@@ -987,7 +1047,7 @@ kbd{font:700 12px 'JetBrains Mono',monospace;border:1px solid var(--line);border
     </div>
   <div class="keywrap" id="keywrap"><div class="kclip">
   <section class="card" id="keycard">
-    <div class="lbl"><span class="lbl-l">Your key <button class="btn mini" id="regen" form="f-regen" title="Swap in a new random key. The current key stops working."><?= icon('regen') ?><span>New key</span></button></span> <span class="badge<?= $saved ? '' : ' off' ?>"><?= $saved ? 'ACTIVE' : 'NOT SAVED YET' ?></span></div>
+    <div class="lbl"><span class="lbl-l">Your key <button class="btn mini" id="regen" form="f-regen" title="Swap in a new random key. The current key stops working."><?= icon('regen') ?><span>New key</span></button></span> <span class="badge<?= $saved ? '' : ' off' ?>" id="badge"><?= $saved ? 'ACTIVE' : 'NOT SAVED YET' ?></span></div>
     <div class="pwrow">
       <div id="pw" class="pw hid" data-pw="<?= h($V['pw']) ?>" role="button" tabindex="0" title="Click to copy" aria-label="Your key. Click to copy."></div>
       <button type="button" class="btn" id="eye" aria-pressed="false"><?= icon('eye') ?><span>Show</span></button>
@@ -1008,38 +1068,7 @@ kbd{font:700 12px 'JetBrains Mono',monospace;border:1px solid var(--line);border
   </form>
 
   <section class="card" id="filescard">
-    <div class="lbl">Files <span class="fmeta"><?= $fUsed ?> of <?= C('max_files') ?> uploads used · <?= size_h($fBytes) ?> of <?= C('max_files_mb') ?> MB</span></div>
-    <?php if ($files): ?>
-    <ul class="flist">
-      <?php foreach ($files as $fl): ?>
-      <li>
-        <?= icon('doc') ?>
-        <span class="fname" title="<?= h($fl['name']) ?>"><?= h($fl['name']) ?></span>
-        <span class="fsize"><?= size_h($fl['size']) ?></span>
-        <a class="btn mini dl" href="?dl=<?= h($fl['id']) ?>"<?= $bwLock ? ' aria-disabled="true"' : '' ?>><?= icon('down') ?><span>Download</span></a>
-        <form method="post" class="fdel"><?= $csrf ?><input type="hidden" name="action" value="delfile"><input type="hidden" name="file" value="<?= h($fl['id']) ?>"><button class="btn mini" aria-label="Delete <?= h($fl['name']) ?>" title="Delete"><?= icon('trash') ?></button></form>
-      </li>
-      <?php endforeach; ?>
-    </ul>
-    <?php endif; ?>
-    <?php if ($bwLock): ?>
-    <p class="note warn"><?= h($bwLock) ?></p>
-    <?php elseif (C('max_files') && $fUsed < C('max_files')): ?>
-    <form method="post" enctype="multipart/form-data" id="f-up">
-      <?= $csrf ?><input type="hidden" name="action" value="upload"><input type="hidden" name="text" id="carry3" disabled>
-      <input type="file" name="files[]" id="fileinput" multiple hidden>
-      <label for="fileinput" class="drop" id="drop" tabindex="0">
-        <?= icon('upload') ?>
-        <span class="drop-t"><b>Drop files here</b> or click to pick. They're encrypted with this vault's key.</span>
-      </label>
-      <p class="perr" id="uperr" role="alert"></p>
-    </form>
-    <?php else: ?>
-    <p class="note">This vault has used all <?= C('max_files') ?> uploads. Deleting files doesn't give uploads back.</p>
-    <?php endif; ?>
-    <?php if (C('traffic_max_mb') && $vrow): ?>
-    <p class="traffic">File traffic: ↑ <?= size_h((int)$vrow['up_all']) ?> · ↓ <?= size_h((int)$vrow['down_all']) ?> in total. <?= size_h($bwPeriod) ?> of <?= C('traffic_max_mb') ?> MB used before a <?= C('traffic_lock_hours') ?>-hour pause.</p>
-    <?php endif; ?>
+<?= $filesHtml ?>
   </section>
 
   <div class="foot">
@@ -1051,14 +1080,12 @@ kbd{font:700 12px 'JetBrains Mono',monospace;border:1px solid var(--line);border
   <p class="credit">Open source under the <a href="https://github.com/bondt/vault/blob/main/LICENSE" rel="noopener">MIT License</a> · <a href="https://github.com/bondt/vault" rel="noopener">github.com/bondt/vault</a></p>
 </div>
 
-<?php if ($toast !== ''): ?>
-<div id="toast" class="toast <?= $toastErr ? 'er' : 'ok' ?>" role="<?= $toastErr ? 'alert' : 'status' ?>"><?= icon($toastErr ? 'cross' : 'tick') ?><span><?= h($toast) ?></span></div>
-<?php endif; ?>
+<div id="toast" class="toast <?= $toastErr ? 'er' : 'ok' ?>" role="status" aria-live="polite" aria-atomic="true"><?= icon('tick') ?><?= icon('cross') ?><span><?= h($toast) ?></span></div>
 
 <script>
 (() => {
   const $ = (s, r = document) => r.querySelector(s), $$ = (s, r = document) => [...r.querySelectorAll(s)];
-  const F = <?= json_encode(['panel' => $f['panel'], 'pulse' => $f['pulse'], 'min' => C('min_key_length'), 'unsaved' => $unsaved, 'filesLeft' => max(0, C('max_files') - $fUsed), 'bytesLeft' => max(0, C('max_files_mb') * 1048576 - $fBytes)]) ?>;
+  const F = <?= json_encode(['saved' => $saved, 'panel' => $f['panel'], 'pulse' => $f['pulse'], 'min' => C('min_key_length'), 'unsaved' => $unsaved, 'filesLeft' => $filesLeft, 'bytesLeft' => $bytesLeft]) ?>;
   /* Installable app: the service worker caches only fonts and icons, never the page or vault data */
   if ('serviceWorker' in navigator && window.isSecureContext) {
     addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
@@ -1069,10 +1096,21 @@ kbd{font:700 12px 'JetBrains Mono',monospace;border:1px solid var(--line);border
   if (brand && $('.logo') && 'ResizeObserver' in window) {
     new ResizeObserver(() => brand.parentNode.style.setProperty('--hh', brand.offsetHeight + 'px')).observe(brand);
   }
+  /* Toast messages */
+  const toast = $('#toast'), toastText = $('span', toast);
+  let tt;
+  const say = (msg, bad = false) => {
+    toast.classList.remove('show'); toast.classList.toggle('er', bad); toast.classList.toggle('ok', !bad);
+    toastText.textContent = msg;
+    requestAnimationFrame(() => requestAnimationFrame(() => toast.classList.add('show')));
+    clearTimeout(tt); tt = setTimeout(() => toast.classList.remove('show'), bad ? 7000 : 4500);
+  };
+  toast.addEventListener('click', () => toast.classList.remove('show'));
   const once = (el, cls) => { el.classList.remove(cls); void el.offsetWidth; el.classList.add(cls); el.addEventListener('animationend', () => el.classList.remove(cls), { once: true }); };
 
   /* Your key: hidden by default, one click to copy */
-  const pw = $('#pw'), eye = $('#eye'), cp = $('#copy'), real = pw.dataset.pw;
+  const pw = $('#pw'), eye = $('#eye'), cp = $('#copy');
+  let real = pw.dataset.pw;
   let shown = false, ct;
   const render = () => {
     pw.textContent = shown ? real : '•'.repeat(Math.min(real.length, 20));
@@ -1162,16 +1200,85 @@ kbd{font:700 12px 'JetBrains Mono',monospace;border:1px solid var(--line);border
   const markDirty = () => { dirty = F.unsaved || ta.value !== ta.defaultValue; dirtyTag.hidden = dirtyNote.hidden = !dirty; };
   ta.addEventListener('input', markDirty); markDirty();
 
+  /* Every form is sent in the background: the page never reloads */
+  const badge = $('#badge'), filesCard = $('#filescard');
+  const canFetch = !!(window.FormData && window.XMLHttpRequest);
+  let busy = false;
+  const working = (btn, on, text) => {
+    if (!btn) return;
+    const s = $('span', btn);
+    if (s && on) { btn.dataset.label = s.textContent; s.textContent = text || btn.dataset.busy || s.textContent; }
+    else if (s && btn.dataset.label) s.textContent = btn.dataset.label;
+    btn.classList.toggle('busy', on); btn.disabled = on;
+  };
+  // Sends a form (XHR, so uploads can report progress). Resolves with the server's answer, or null if it couldn't be reached.
+  const send = (form, progress) => new Promise(done => {
+    const x = new XMLHttpRequest();
+    x.open('POST', location.pathname);
+    x.setRequestHeader('X-Vault', 'fetch');
+    x.responseType = 'json';
+    if (progress) x.upload.onprogress = e => { if (e.lengthComputable) progress(e.loaded / e.total); };
+    x.onload = () => done(x.status === 200 && x.response && typeof x.response === 'object' ? x.response : null);
+    x.onerror = x.onabort = x.ontimeout = () => done(null);
+    x.send(new FormData(form));
+  });
+  // Shows the state the server answered with. `sent` is the editor text that went along, if any.
+  const apply = (r, sent) => {
+    if (r.pw !== real) { real = pw.dataset.pw = r.pw; shown = false; render(); }   // a new key starts hidden
+    F.saved = r.saved; badge.classList.toggle('off', !r.saved); badge.textContent = r.saved ? 'ACTIVE' : 'NOT SAVED YET';
+    filesCard.innerHTML = r.files; F.filesLeft = r.filesLeft; F.bytesLeft = r.bytesLeft;
+    $$('input[name=csrf]').forEach(i => { i.value = r.csrf; });   // after the files card, so its forms get it too
+    if ('text' in r) { ta.value = ta.defaultValue = r.text; F.unsaved = false; }   // opened, new or burned vault
+    else if (r.expired) F.unsaved = ta.value !== '';                               // session ran out: the text isn't in any vault
+    else if (!r.err && sent !== undefined) { ta.defaultValue = sent; F.unsaved = false; }   // text typed meanwhile stays unsaved
+    markDirty();
+    if (r.err && panels[r.panel]) { $('.perr', panels[r.panel]).textContent = r.err; once(card, 'shake'); }
+    else if (r.err) say(r.err, true);
+    else if (r.msg) say(r.msg);
+    const el = !r.err && { key: '#keycard', text: '#textcard', files: '#filescard' }[r.pulse];
+    if (el) once($(el), 'pulse');
+  };
+  const run = async (form, { btn, busyText, sent, progress } = {}) => {
+    if (busy) return null;
+    busy = true; working(btn, true, busyText);
+    const r = await send(form, progress);
+    working(btn, false);
+    busy = false;
+    if (!r) { say("Couldn't reach the server. Please try again.", true); return null; }
+    apply(r, sent);
+    return r;
+  };
+  const act = async f => {
+    const sent = ta.value;
+    if (f.id === 'textcard') return run(f, { btn: $('.go', f), sent });
+    if (f.id === 'f-regen') { await run(f, { btn: $('#regen'), busyText: 'Making…', sent }); $('#carry2').disabled = true; return; }
+    if (f.id === 'p-own') {
+      const r = await run(f, { btn: ownGo, sent });
+      $('#carry').disabled = true;
+      if (r && !r.err) { newIn.value = ''; peekReset(); show(null); }   // close the panel: the key card comes back
+      return meter();
+    }
+    if (f.id === 'p-open') {
+      const r = await run(f, { btn: openGo });
+      if (r && !r.err) { openIn.value = ''; peekReset(); show(null); }
+      return;
+    }
+    if (f.id === 'f-new') return run(f, { btn: $('button', f), busyText: 'Starting…' });
+    if (f.id === 'f-burn') return run(f, { btn: $('button', f), busyText: 'Burning…' });
+    if (f.classList.contains('fdel')) return run(f, { btn: $('button', f) });
+  };
+
   document.addEventListener('submit', e => {
     const f = e.target;
     if (f.id === 'f-burn' && !confirm('Burn this vault? The text will be deleted for good.')) return e.preventDefault();
     if (f.id === 'f-new' && dirty && !confirm('You have unsaved text. Start a new vault anyway?')) return e.preventDefault();
-    if (f.id === 'f-regen' && <?= $saved ? 'true' : 'false' ?> && !confirm('Make a new key? The current key will stop working.')) return e.preventDefault();
-    if (f.id === 'p-own' || f.id === 'f-regen') { const c = $(f.id === 'p-own' ? '#carry' : '#carry2'); c.disabled = false; c.value = ta.value; }
-    if (f.id === 'f-regen') { const b = $('#regen'); b.classList.add('busy'); b.disabled = true; $('span', b).textContent = 'Making…'; }
-    leaving = true;
-    const b = $('.go', f);
-    if (b) { const s = $('span', b); b.dataset.label = s.textContent; s.textContent = b.dataset.busy; b.classList.add('busy'); b.disabled = true; }
+    if (f.id === 'f-regen' && F.saved && !confirm('Make a new key? The current key will stop working.')) return e.preventDefault();
+    if (f.classList.contains('fdel') && !confirm('Delete this file for good?')) return e.preventDefault();
+    const carry = { 'p-own': '#carry', 'f-regen': '#carry2' }[f.id];
+    if (carry) { const c = $(carry); c.disabled = false; c.value = ta.value; }   // unsaved editor text comes along
+    if (!canFetch) { leaving = true; working($('.go', f), true); return; }       // very old browsers: a normal form post
+    e.preventDefault();
+    act(f);
   });
   addEventListener('beforeunload', e => { if (dirty && !leaving) { e.preventDefault(); e.returnValue = ''; } });
   addEventListener('pageshow', e => {
@@ -1187,42 +1294,37 @@ kbd{font:700 12px 'JetBrains Mono',monospace;border:1px solid var(--line);border
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') { e.preventDefault(); $('#textcard').requestSubmit(); }
   });
 
-  /* File uploads: pick or drop, check limits in the browser, then send */
-  const fin = $('#fileinput'), drop = $('#drop'), upErr = $('#uperr');
-  if (fin) {
-    const send = list => {
-      const files = [...list]; if (!files.length) return;
-      const size = files.reduce((a, f) => a + f.size, 0);
-      if (files.length > F.filesLeft) { upErr.textContent = `Only ${F.filesLeft} more upload${F.filesLeft === 1 ? '' : 's'} allowed in this vault.`; return; }
-      if (size > F.bytesLeft) { upErr.textContent = `That's ${(size / 1048576).toFixed(1)} MB, but only ${(F.bytesLeft / 1048576).toFixed(1)} MB is left in this vault.`; return; }
-      if (fin.files !== list) { const dt = new DataTransfer(); files.forEach(f => dt.items.add(f)); fin.files = dt.files; }
-      upErr.textContent = '';
-      drop.classList.add('busy');
-      $('.drop-t', drop).innerHTML = `<b>Uploading ${files.length} file${files.length === 1 ? '' : 's'}…</b> (${(size / 1048576).toFixed(1)} MB)`;
-      const c = $('#carry3'); c.disabled = false; c.value = ta.value;
-      leaving = true;
-      $('#f-up').submit();
-    };
-    fin.addEventListener('change', () => send(fin.files));
-    drop.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); fin.click(); } });
-    ['dragenter', 'dragover'].forEach(t => drop.addEventListener(t, e => { e.preventDefault(); drop.classList.add('over'); }));
-    ['dragleave', 'drop'].forEach(t => drop.addEventListener(t, () => drop.classList.remove('over')));
-    drop.addEventListener('drop', e => { e.preventDefault(); send(e.dataTransfer.files); });
-  }
-  $$('.fdel').forEach(f => f.addEventListener('submit', e => { if (!confirm('Delete this file for good?')) { e.preventDefault(); e.stopImmediatePropagation(); } }, true));
-  $$('.dl').forEach(a => a.addEventListener('click', () => { leaving = true; setTimeout(() => { leaving = false; }, 1500); }));
+  /* File uploads: pick or drop, check limits in the browser, then send with progress.
+     The files card is replaced after every action, so its events are handled here at the document. */
+  const upload = async list => {
+    const files = [...list], drop = $('#drop'), upErr = $('#uperr'), fin = $('#fileinput');
+    if (!files.length || !drop || busy) return;
+    const size = files.reduce((a, f) => a + f.size, 0), mb = b => (b / 1048576).toFixed(1);
+    if (files.length > F.filesLeft) { upErr.textContent = `Only ${F.filesLeft} more upload${F.filesLeft === 1 ? '' : 's'} allowed in this vault.`; return; }
+    if (size > F.bytesLeft) { upErr.textContent = `That's ${mb(size)} MB, but only ${mb(F.bytesLeft)} MB is left in this vault.`; return; }
+    if (fin.files !== list) { const dt = new DataTransfer(); files.forEach(f => dt.items.add(f)); fin.files = dt.files; }
+    const label = $('.drop-t', drop), before = label.innerHTML, n = `${files.length} file${files.length === 1 ? '' : 's'}`;
+    upErr.textContent = '';
+    drop.classList.add('busy');
+    label.innerHTML = `<b>Uploading ${n}…</b> (${mb(size)} MB)`;
+    const c = $('#carry3'); c.disabled = false; c.value = ta.value;   // unsaved editor text is saved along
+    if (!canFetch) { leaving = true; return $('#f-up').submit(); }
+    const r = await run($('#f-up'), { sent: ta.value, progress: p => { $('b', label).textContent = p < 1 ? `Uploading ${n}… ${Math.round(p * 100)}%` : 'Encrypting…'; } });
+    if (!r) { drop.classList.remove('busy'); label.innerHTML = before; c.disabled = true; fin.value = ''; }   // card wasn't replaced: put it back
+  };
+  const dropOf = e => e.target.closest && e.target.closest('#drop');
+  document.addEventListener('change', e => { if (e.target.id === 'fileinput') upload(e.target.files); });
+  document.addEventListener('keydown', e => { if (e.target.id === 'drop' && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); $('#fileinput').click(); } });
+  ['dragenter', 'dragover'].forEach(t => document.addEventListener(t, e => { const d = dropOf(e); if (d) { e.preventDefault(); d.classList.add('over'); } }));
+  document.addEventListener('dragleave', e => { const d = dropOf(e); if (d && !d.contains(e.relatedTarget)) d.classList.remove('over'); });
+  document.addEventListener('drop', e => { const d = dropOf(e); if (d) { e.preventDefault(); d.classList.remove('over'); upload(e.dataTransfer.files); } });
+  document.addEventListener('click', e => { if (e.target.closest && e.target.closest('.dl')) { leaving = true; setTimeout(() => { leaving = false; }, 1500); } });
 
   /* Hide everything again when the tab goes to the background */
   document.addEventListener('visibilitychange', () => { if (document.hidden) { shown = false; render(); peekReset(); } });
 
   /* Feedback from the last action */
-  const toast = $('#toast');
-  if (toast) {
-    const hide = () => toast.classList.remove('show');
-    requestAnimationFrame(() => requestAnimationFrame(() => toast.classList.add('show')));
-    setTimeout(hide, toast.classList.contains('er') ? 7000 : 4500);
-    toast.addEventListener('click', hide);
-  }
+  if (toastText.textContent) say(toastText.textContent, toast.classList.contains('er'));
   if (F.panel) { show(F.panel); setTimeout(() => once(card, 'shake'), 350); }
   if (F.pulse) { const el = $({ key: '#keycard', text: '#textcard', files: '#filescard' }[F.pulse] || '#textcard'); el.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); once(el, 'pulse'); }
 })();
