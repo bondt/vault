@@ -65,7 +65,7 @@ if (!str_contains($htCur, '# BEGIN vault v3')) {
 $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
 if (!in_array($method, ['GET', 'HEAD', 'POST'], true)) { http_response_code(405); header('Allow: GET, POST'); exit; }
 $https = !empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off';
-header("Content-Security-Policy: default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self'; script-src 'unsafe-inline'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'");
+header("Content-Security-Policy: default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self'; script-src 'unsafe-inline'; connect-src 'none'; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'");
 header('X-Frame-Options: DENY');
 header('X-Content-Type-Options: nosniff');
 header('Referrer-Policy: no-referrer');
@@ -419,11 +419,7 @@ function header_logo(): string {
     return '<svg class="logo vaultmark" viewBox="0 0 64 64" aria-hidden="true">'
         . '<path class="vm-line" d="M7 18H4M7 42H4M16 53v5M48 53v5"/>'
         . '<rect class="vm-body" x="7" y="6" width="50" height="47" rx="9"/>'
-        . '<circle class="vm-line" cx="32" cy="29.5" r="13"/>'
-        . '<path class="vm-line" d="M32 16.5v5M32 37.5v5"/>'
-        . '<g class="vm-fold"><path class="vm-band" d="M3 27Q32 19 59 26V33.5Q32 27 3 35Z"/>'
-        . '<g class="vm-tails"><path d="M59 31q1 7-3 12"/><path d="M60 30q7 1 7.5 9"/></g>'
-        . '<circle class="vm-knot" cx="58.5" cy="29.8" r="3.6"/></g></svg>';
+        . '<g class="vm-wheel"><circle cx="32" cy="29.5" r="13"/><path d="M32 16.5v5M32 37.5v5M19 29.5h5M40 29.5h5"/></g></svg>';
 }
 
 $IP  = client_ip();
@@ -692,10 +688,19 @@ $logo     = header_logo();
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0a0a0f">
+<meta name="color-scheme" content="dark">
+<meta name="description" content="Drop text. Get a key. Nobody else gets in.">
+<meta name="apple-mobile-web-app-title" content="VAULT">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="mobile-web-app-capable" content="yes">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <meta name="robots" content="noindex, nofollow">
 <title>VAULT</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230a0a0f'/%3E%3Cpath d='M10.5 15v-4.5a5.5 5.5 0 0 1 11 0V15' fill='none' stroke='%23c6ff3d' stroke-width='3' stroke-linecap='round'/%3E%3Crect x='6' y='15' width='20' height='13' rx='3.5' fill='%23c6ff3d'/%3E%3C/svg%3E">
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<link rel="icon" href="icons/icon-192.png" type="image/png" sizes="192x192">
 <style>
 /* Self-hosted fonts (SIL Open Font License) — no third-party requests */
 @font-face{font-family:'Space Grotesk';font-weight:400;font-display:swap;src:url(fonts/SpaceGrotesk-Regular.woff) format('woff')}
@@ -705,8 +710,11 @@ $logo     = header_logo();
 :root{--bg:#0a0a0f;--card:#13131c;--line:#26263a;--txt:#f2f2f7;--mut:#8a8aa3;--acc:#c6ff3d;--acc2:#ff3df2;--bad:#ff4d6d;--amber:#ffb23d;
  --ease:cubic-bezier(.2,.9,.25,1);--spring:cubic-bezier(.34,1.56,.64,1)}
 *{box-sizing:border-box;margin:0}
+html{-webkit-text-size-adjust:100%;text-size-adjust:100%;-webkit-tap-highlight-color:transparent;overflow-x:clip}
 [hidden]{display:none!important}
 body{min-height:100vh;background:var(--bg);color:var(--txt);font-family:'Space Grotesk',system-ui,sans-serif;padding:clamp(16px,4vw,48px);
+ padding:max(clamp(16px,4vw,48px),env(safe-area-inset-top)) max(clamp(16px,4vw,48px),env(safe-area-inset-right)) max(clamp(16px,4vw,48px),env(safe-area-inset-bottom)) max(clamp(16px,4vw,48px),env(safe-area-inset-left));
+ overflow-wrap:anywhere;
  background-image:radial-gradient(circle at 10% 0%,#c6ff3d18,transparent 40%),radial-gradient(circle at 100% 100%,#ff3df218,transparent 45%)}
 .wrap{max-width:860px;margin:0 auto;display:grid;grid-template-columns:minmax(0,1fr);gap:20px}
 h1{font-size:clamp(56px,12vw,120px);line-height:.85;letter-spacing:-.05em;font-weight:700}
@@ -716,18 +724,17 @@ h1 span{-webkit-text-stroke:2px var(--acc);color:transparent}
 .brand{display:flex;align-items:center;justify-content:space-between;gap:clamp(14px,3vw,28px)}
 .brand-txt{min-width:0}
 .logo{flex:none;display:block;height:var(--hh,calc(clamp(56px,12vw,120px) * .85 + 31px));width:auto;max-width:40%;object-fit:contain}
-.vaultmark{aspect-ratio:1;overflow:visible;fill:none;stroke-width:3.2;stroke-linecap:round;stroke-linejoin:round}
+.vaultmark{aspect-ratio:1;fill:none;stroke-width:3.2;stroke-linecap:round;stroke-linejoin:round}
 .vm-line{stroke:var(--acc)}
 .vm-body{stroke:var(--acc);fill:var(--card)}
-.vm-band,.vm-knot{fill:var(--acc2);stroke:var(--bg);stroke-width:1.5}
-.vm-tails{stroke:var(--acc2);stroke-width:3;transform-origin:59px 30px;animation:flutter 6s ease-in-out 2s infinite}
-@keyframes flutter{0%,84%,100%{transform:none}88%{transform:rotate(-14deg)}92%{transform:rotate(8deg)}96%{transform:rotate(-3deg)}}
+.vm-wheel{stroke:var(--acc2);transform-origin:32px 29.5px;animation:spin 8s var(--ease) 3s infinite}   /* turns a quarter now and then */
+@keyframes spin{0%,85%{transform:none}95%,100%{transform:rotate(90deg)}}
 :focus-visible{outline:3px solid var(--acc2);outline-offset:3px}
 input:focus-visible,textarea:focus-visible{outline:none}
 
 /* cards */
 .card{background:var(--card);border:1px solid var(--line);border-radius:20px;padding:24px}
-.lbl{font-size:12px;font-weight:700;letter-spacing:.2em;text-transform:uppercase;color:var(--mut);margin-bottom:12px;display:flex;justify-content:space-between;align-items:center}
+.lbl{font-size:12px;font-weight:700;letter-spacing:.2em;text-transform:uppercase;color:var(--mut);margin-bottom:12px;display:flex;flex-wrap:wrap;gap:8px 12px;justify-content:space-between;align-items:center}
 .badge{color:var(--bg);background:var(--acc);padding:2px 8px;border-radius:99px;letter-spacing:.1em}
 .badge.off{background:var(--line);color:var(--mut)}
 .dirty{display:inline-flex;align-items:center;gap:7px;color:var(--amber);letter-spacing:.1em}
@@ -738,16 +745,16 @@ input:focus-visible,textarea:focus-visible{outline:none}
 
 /* your key */
 .pwrow{display:flex;gap:10px;align-items:stretch;flex-wrap:wrap}
-.pw{scrollbar-width:none;font-variant-ligatures:none;flex:1;min-width:220px;font:700 clamp(20px,4vw,30px) 'JetBrains Mono',monospace;background:#000;border:2px solid var(--acc);border-radius:14px;padding:16px 20px;letter-spacing:.08em;overflow-x:auto;white-space:nowrap;user-select:none;cursor:copy;transition:box-shadow .25s}
+.pw{scrollbar-width:none;font-variant-ligatures:none;flex:1 1 220px;min-width:0;font:700 clamp(20px,4vw,30px) 'JetBrains Mono',monospace;background:#000;border:2px solid var(--acc);border-radius:14px;padding:16px 20px;letter-spacing:.08em;line-height:1.3;overflow-wrap:anywhere;word-break:break-all;user-select:none;cursor:copy;transition:box-shadow .25s}
 .pw::-webkit-scrollbar{display:none}
 .pw:hover{box-shadow:0 0 0 4px #c6ff3d26}
-.pw.hid{color:var(--acc);letter-spacing:.3em}
+.pw.hid{color:var(--acc);letter-spacing:.3em;white-space:nowrap;overflow:hidden;word-break:normal}   /* dots stay on one line; a shown key wraps */
 
 /* key card folds away while a key panel is open */
-.keywrap{display:grid;grid-template-rows:1fr;transition:grid-template-rows .45s var(--ease),opacity .3s}
+.keywrap{display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:1fr;transition:grid-template-rows .45s var(--ease),opacity .3s}
 .keywrap.gone{grid-template-rows:0fr;opacity:0}
 .keywrap .card{margin-top:20px}
-.kclip{min-height:0}
+.kclip{min-height:0;min-width:0}
 .keywrap.gone .kclip,.keywrap.anim .kclip{overflow:hidden}
 
 /* buttons */
@@ -771,10 +778,10 @@ textarea:focus,input:focus{border-color:var(--acc)}
 .hint{color:var(--mut);font-size:13px}
 kbd{font:700 12px 'JetBrains Mono',monospace;border:1px solid var(--line);border-bottom-width:3px;border-radius:7px;padding:3px 7px}
 .fmeta{letter-spacing:.06em;text-transform:none;font-weight:500}
-.flist{list-style:none;padding:0;margin:0 0 14px;display:grid;gap:8px}
+.flist{list-style:none;padding:0;margin:0 0 14px;display:grid;grid-template-columns:minmax(0,1fr);gap:8px}
 .flist li{display:flex;align-items:center;gap:12px;background:#000;border:1px solid var(--line);border-radius:14px;padding:10px 10px 10px 14px}
 .flist li>.ico{color:var(--acc);width:20px;height:20px}
-.fname{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:700}
+.fname{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;overflow-wrap:normal;font-weight:700}
 .fsize{color:var(--mut);font:500 13px 'JetBrains Mono',monospace;white-space:nowrap}
 .fdel{display:contents}
 .fdel .btn.mini{padding:5px 8px}
@@ -800,7 +807,7 @@ kbd{font:700 12px 'JetBrains Mono',monospace;border:1px solid var(--line);border
 .foot{display:flex;gap:10px;justify-content:space-between;flex-wrap:wrap}
 
 /* action tiles */
-.tiles{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.tiles{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:14px}
 .tile{--paper:#000;position:relative;display:flex;align-items:center;gap:16px;width:100%;padding:16px 18px;text-align:left;font:inherit;color:var(--txt);background:var(--card);border:2px solid var(--line);border-radius:20px;cursor:pointer;transition:border-color .25s,background-color .25s,transform .25s var(--spring)}
 .tile:hover{border-color:var(--c);transform:translateY(-2px)}
 .tile.on{border-color:var(--c);background-color:color-mix(in srgb,var(--c) 8%,var(--card))}
@@ -843,7 +850,7 @@ kbd{font:700 12px 'JetBrains Mono',monospace;border:1px solid var(--line);border
 @keyframes shake{20%,60%{transform:translateX(-7px)}40%,80%{transform:translateX(7px)}}
 
 /* toast */
-.toast{position:fixed;top:18px;left:50%;z-index:10;display:flex;align-items:center;gap:10px;max-width:min(92vw,560px);padding:14px 20px;border-radius:16px;font-weight:700;color:#000;box-shadow:0 20px 60px #000c;transform:translate(-50%,-180%);transition:transform .6s var(--spring);cursor:pointer}
+.toast{position:fixed;top:calc(18px + env(safe-area-inset-top));left:50%;z-index:10;display:flex;align-items:center;gap:10px;max-width:min(92vw,560px);padding:14px 20px;border-radius:16px;font-weight:700;color:#000;box-shadow:0 20px 60px #000c;transform:translate(-50%,-180%);transition:transform .6s var(--spring);cursor:pointer}
 .toast.show{transform:translate(-50%,0)}
 .toast.ok{background:var(--acc)}
 .toast.er{background:var(--bad)}
@@ -1052,6 +1059,11 @@ kbd{font:700 12px 'JetBrains Mono',monospace;border:1px solid var(--line);border
 (() => {
   const $ = (s, r = document) => r.querySelector(s), $$ = (s, r = document) => [...r.querySelectorAll(s)];
   const F = <?= json_encode(['panel' => $f['panel'], 'pulse' => $f['pulse'], 'min' => C('min_key_length'), 'unsaved' => $unsaved, 'filesLeft' => max(0, C('max_files') - $fUsed), 'bytesLeft' => max(0, C('max_files_mb') * 1048576 - $fBytes)]) ?>;
+  /* Installable app: the service worker caches only fonts and icons, never the page or vault data */
+  if ('serviceWorker' in navigator && window.isSecureContext) {
+    addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
+  }
+
   /* Header image follows the height of the title and tagline */
   const brand = $('.brand-txt');
   if (brand && $('.logo') && 'ResizeObserver' in window) {

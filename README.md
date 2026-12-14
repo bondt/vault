@@ -15,7 +15,7 @@ A single-file PHP app for keeping a piece of secret text and a few files behind 
 
 ## Install
 
-1. Copy `index.php`, `vault-config.php`, `.user.ini` and the `fonts/` folder into a folder on your web server.
+1. Copy `index.php`, `vault-config.php`, `.user.ini`, `manifest.webmanifest`, `sw.js` and the `fonts/` and `icons/` folders into a folder on your web server.
 2. Open the page in a browser. On the first request it creates:
    - `.htaccess`, which blocks web access to the files below
    - `.ht_vault.sqlite`, the database
@@ -46,6 +46,14 @@ To brand the page, put your logo next to `index.php` and set `'header_image' => 
 Set a `_max` value to `0` to switch that limit off. Every time a limit is hit, a line is written to `.ht_vault.log`.
 
 Consider raising `min_key_length` if your users will choose their own keys: short keys are far easier to guess than the 20-character keys the page generates.
+
+## Install as an app
+
+VAULT is a Progressive Web App. On a phone, use **Add to Home Screen** (iOS Safari) or **Install app** (Android Chrome), and it opens full-screen like a native app. Installing needs HTTPS.
+
+The service worker (`sw.js`) caches only the fonts and icons. The page, vault text and files are never cached or stored on the device: without a connection, the app shows an offline notice instead.
+
+To rebrand the app, replace the images in `icons/` (keep the file names and sizes) and change `name` and `short_name` in `manifest.webmanifest`. If you change any cached file, bump `VERSION` in `sw.js` so installed apps pick up the change.
 
 ## Back up
 
