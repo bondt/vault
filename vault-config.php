@@ -40,6 +40,7 @@ return [
     // --- Files ---
     'max_files'            => 50,      // uploads per vault, counted as they happen: deleting a file doesn't give one back (0 = uploads off)
     'max_files_mb'         => 15,      // total size of all files in one vault (MB)
+    'files_refresh_seconds' => 10,     // an open page checks this often for files added or deleted on other devices (0 = off, at least 5)
 
     // --- Traffic (hosting bandwidth) ---
     // Uploads + downloads are counted per vault and logged. When a vault reaches the limit,

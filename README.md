@@ -36,7 +36,7 @@ Edit `vault-config.php`. Every setting is commented. The main groups:
 | Writing | Saves and new vaults per IP |
 | Sizes | Minimum and maximum key length, maximum text size |
 | Storage | Maximum number of vaults, database size, and deletion of unused vaults |
-| Files | Uploads per vault and total file size per vault |
+| Files | Uploads per vault, total file size per vault, and how often an open page checks for files added or deleted on other devices |
 | Traffic | File upload and download volume per vault before it is paused |
 | Session & log | Idle lock time and log size |
 | Header image | Your own logo in the header, or none (the default is a vault icon with a blindfold) |

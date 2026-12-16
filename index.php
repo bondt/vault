@@ -34,7 +34,7 @@ $C = [
     'create_max' => 20, 'create_window' => 86400,
     'min_key_length' => 3, 'max_key_length' => 200, 'max_text_bytes' => 100000,
     'max_vaults' => 10000, 'max_db_mb' => 2000, 'vault_ttl_days' => 0,
-    'max_files' => 50, 'max_files_mb' => 15, 'traffic_max_mb' => 250, 'traffic_lock_hours' => 24,
+    'max_files' => 50, 'max_files_mb' => 15, 'files_refresh_seconds' => 10, 'traffic_max_mb' => 250, 'traffic_lock_hours' => 24,
     'session_idle_minutes' => 30, 'log_max_kb' => 1024, 'stats_vault_offset' => 0,
 ];
 $T = ['header_image' => '', 'header_image_alt' => ''];   // text settings
@@ -48,6 +48,7 @@ if (is_file(CONFIG_FILE)) {
 }
 foreach (['max_key_length', 'max_text_bytes', 'log_max_kb', 'max_files_mb', 'traffic_lock_hours'] as $k) $C[$k] = $C[$k] ?: $defaults[$k];   // these can't be switched off
 $C['min_key_length'] = max(1, min($C['min_key_length'], $C['max_key_length']));
+if ($C['files_refresh_seconds']) $C['files_refresh_seconds'] = max(5, $C['files_refresh_seconds']);
 function C(string $k): int { return $GLOBALS['C'][$k]; }
 function T(string $k): string { return $GLOBALS['T'][$k]; }
 
@@ -448,7 +449,9 @@ if (!$fresh && C('session_idle_minutes') && time() - (int)($_SESSION['seen'] ?? 
     session_regenerate_id(true);
     $fresh = $timedOut = true;
 }
-$_SESSION['seen'] = time();
+// An open page checks for files added or deleted elsewhere. That check isn't activity, so the idle lock still works.
+$poll = $method === 'GET' && isset($_GET['poll']) && ($_SERVER['HTTP_X_VAULT'] ?? '') === 'fetch';
+if (!$poll || !isset($_SESSION['seen'])) $_SESSION['seen'] = time();
 $_SESSION['csrf'] ??= bin2hex(random_bytes(16));
 
 // The vault key, its derived key and an unsaved draft ($V) are sealed in the session with a key kept only in a cookie.
@@ -491,6 +494,9 @@ function back(): void {
     header('Location: ' . (str_starts_with($self, '/') && !str_starts_with($self, '//') ? $self : '/'), true, 303);
     exit;
 }
+
+// --- Background check from an open page: answers with the current files (and locks the page once it has been idle too long) ---
+if ($poll) back();
 
 // --- Download a file: only from the vault this session has open ---
 if ($method === 'GET' && isset($_GET['dl'])) {
@@ -1085,7 +1091,7 @@ kbd{font:700 12px 'JetBrains Mono',monospace;border:1px solid var(--line);border
 <script>
 (() => {
   const $ = (s, r = document) => r.querySelector(s), $$ = (s, r = document) => [...r.querySelectorAll(s)];
-  const F = <?= json_encode(['saved' => $saved, 'panel' => $f['panel'], 'pulse' => $f['pulse'], 'min' => C('min_key_length'), 'unsaved' => $unsaved, 'filesLeft' => $filesLeft, 'bytesLeft' => $bytesLeft]) ?>;
+  const F = <?= json_encode(['saved' => $saved, 'panel' => $f['panel'], 'pulse' => $f['pulse'], 'min' => C('min_key_length'), 'unsaved' => $unsaved, 'filesLeft' => $filesLeft, 'bytesLeft' => $bytesLeft, 'poll' => C('files_refresh_seconds')]) ?>;
   /* Installable app: the service worker caches only fonts and icons, never the page or vault data */
   if ('serviceWorker' in navigator && window.isSecureContext) {
     addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
@@ -1203,7 +1209,7 @@ kbd{font:700 12px 'JetBrains Mono',monospace;border:1px solid var(--line);border
   /* Every form is sent in the background: the page never reloads */
   const badge = $('#badge'), filesCard = $('#filescard');
   const canFetch = !!(window.FormData && window.XMLHttpRequest);
-  let busy = false;
+  let busy = false, gen = 0, lastFiles = null;
   const working = (btn, on, text) => {
     if (!btn) return;
     const s = $('span', btn);
@@ -1212,21 +1218,22 @@ kbd{font:700 12px 'JetBrains Mono',monospace;border:1px solid var(--line);border
     btn.classList.toggle('busy', on); btn.disabled = on;
   };
   // Sends a form (XHR, so uploads can report progress). Resolves with the server's answer, or null if it couldn't be reached.
+  // Without a form it asks for the current state instead (the background files check).
   const send = (form, progress) => new Promise(done => {
     const x = new XMLHttpRequest();
-    x.open('POST', location.pathname);
+    x.open(form ? 'POST' : 'GET', location.pathname + (form ? '' : '?poll'));
     x.setRequestHeader('X-Vault', 'fetch');
     x.responseType = 'json';
     if (progress) x.upload.onprogress = e => { if (e.lengthComputable) progress(e.loaded / e.total); };
     x.onload = () => done(x.status === 200 && x.response && typeof x.response === 'object' ? x.response : null);
     x.onerror = x.onabort = x.ontimeout = () => done(null);
-    x.send(new FormData(form));
+    x.send(form ? new FormData(form) : null);
   });
   // Shows the state the server answered with. `sent` is the editor text that went along, if any.
   const apply = (r, sent) => {
     if (r.pw !== real) { real = pw.dataset.pw = r.pw; shown = false; render(); }   // a new key starts hidden
     F.saved = r.saved; badge.classList.toggle('off', !r.saved); badge.textContent = r.saved ? 'ACTIVE' : 'NOT SAVED YET';
-    filesCard.innerHTML = r.files; F.filesLeft = r.filesLeft; F.bytesLeft = r.bytesLeft;
+    filesCard.innerHTML = lastFiles = r.files; F.filesLeft = r.filesLeft; F.bytesLeft = r.bytesLeft;
     $$('input[name=csrf]').forEach(i => { i.value = r.csrf; });   // after the files card, so its forms get it too
     if ('text' in r) { ta.value = ta.defaultValue = r.text; F.unsaved = false; }   // opened, new or burned vault
     else if (r.expired) F.unsaved = ta.value !== '';                               // session ran out: the text isn't in any vault
@@ -1240,7 +1247,7 @@ kbd{font:700 12px 'JetBrains Mono',monospace;border:1px solid var(--line);border
   };
   const run = async (form, { btn, busyText, sent, progress } = {}) => {
     if (busy) return null;
-    busy = true; working(btn, true, busyText);
+    busy = true; gen++; working(btn, true, busyText);
     const r = await send(form, progress);
     working(btn, false);
     busy = false;
@@ -1320,8 +1327,29 @@ kbd{font:700 12px 'JetBrains Mono',monospace;border:1px solid var(--line);border
   document.addEventListener('drop', e => { const d = dropOf(e); if (d) { e.preventDefault(); d.classList.remove('over'); upload(e.dataTransfer.files); } });
   document.addEventListener('click', e => { if (e.target.closest && e.target.closest('.dl')) { leaving = true; setTimeout(() => { leaving = false; }, 1500); } });
 
-  /* Hide everything again when the tab goes to the background */
-  document.addEventListener('visibilitychange', () => { if (document.hidden) { shown = false; render(); peekReset(); } });
+  /* Files added or deleted on another device show up by themselves: the page asks every few seconds while it's in view */
+  let polling = false;
+  const poll = async () => {
+    if (!F.poll || !canFetch || busy || polling || document.hidden || $('#drop.over, #drop.busy')) return;
+    polling = true;
+    const at = gen, r = await send(null);
+    polling = false;
+    if (!r || busy || gen !== at) return;   // an action ran meanwhile: its own answer is newer
+    if (r.expired) {   // idle too long: the server locked the vault, so the page shows that now instead of on the next click
+      if (!dirty) ta.value = ta.defaultValue = '';
+      r.msg = dirty ? 'You were away for a while, so the vault was locked. Your unsaved text is still in the editor: saving it now creates a new vault with a new key.'
+                    : r.msg || 'You were away for a while, so the vault was locked. Open it again with your key.';
+    } else if (r.files === lastFiles && r.saved === F.saved && r.pw === real && !r.msg && !r.err) return;
+    const changed = lastFiles !== null && (r.filesLeft !== F.filesLeft || r.bytesLeft !== F.bytesLeft);   // files came or went, not just a countdown
+    apply(r);
+    if (changed && !r.expired) once(filesCard, 'pulse');
+  };
+  if (F.poll) setInterval(poll, F.poll * 1000);
+  addEventListener('online', poll);
+  addEventListener('pageshow', e => { if (e.persisted) poll(); });
+
+  /* Hide everything again when the tab goes to the background, check for new files when it comes back */
+  document.addEventListener('visibilitychange', () => { if (document.hidden) { shown = false; render(); peekReset(); } else poll(); });
 
   /* Feedback from the last action */
   if (toastText.textContent) say(toastText.textContent, toast.classList.contains('er'));
